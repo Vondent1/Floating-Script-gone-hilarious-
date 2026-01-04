@@ -1,0 +1,132 @@
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local ContextActionService = game:GetService("ContextActionService")
+
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoid = character:WaitForChild("Humanoid")
+local rootPart = character:WaitForChild("HumanoidRootPart")
+
+-- === CONFIGURATION ===
+local TOGGLE_KEY = Enum.KeyCode.E
+local DRIFT_FRICTION = 0.999 -- Near-perfect vacuum
+local walkAnimId = "rbxassetid://180435048"
+
+-- === STATE ===
+local isEnabled = false
+local currentAnimTrack = nil
+
+-- Physics Objects
+local attachment = Instance.new("Attachment")
+local angularVel = Instance.new("AngularVelocity")
+
+local function setupPhysics(char)
+	local rp = char:WaitForChild("HumanoidRootPart")
+	attachment.Parent = rp
+	
+	angularVel.Parent = rp
+	angularVel.Attachment0 = attachment
+	angularVel.MaxTorque = math.huge 
+	angularVel.Enabled = false
+end
+
+setupPhysics(character)
+
+-- === ANIMATION ===
+local function forceWalkAnimation(state)
+	if state then
+		local anim = Instance.new("Animation")
+		anim.AnimationId = walkAnimId
+		currentAnimTrack = humanoid:LoadAnimation(anim)
+		currentAnimTrack.Priority = Enum.AnimationPriority.Action4
+		currentAnimTrack.Looped = true
+		currentAnimTrack:Play()
+		currentAnimTrack:AdjustSpeed(0.5)
+	else
+		if currentAnimTrack then
+			currentAnimTrack:Stop()
+			currentAnimTrack:Destroy()
+			currentAnimTrack = nil
+		end
+	end
+end
+
+-- === INPUT SINK (THE DISABLE SWITCH) ===
+local function setMovementControl(state)
+	if state == false then
+		-- Bind movement keys to an empty function to "sink" (block) them
+		local function sink() return Enum.ContextActionResult.Sink end
+		ContextActionService:BindActionAtPriority("DisableMove", sink, false, 3000, 
+			Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D, 
+			Enum.KeyCode.Space, Enum.KeyCode.LeftShift, Enum.KeyCode.Thumbstick1
+		)
+	else
+		ContextActionService:UnbindAction("DisableMove")
+	end
+end
+
+-- === CORE LOGIC ===
+local function toggleSpaceMode()
+	isEnabled = not isEnabled
+	
+	if isEnabled then
+		Workspace.Gravity = 0 
+		angularVel.Enabled = true
+		
+		-- Lock Character Control
+		humanoid.PlatformStand = true 
+		humanoid.AutoRotate = false
+		setMovementControl(false) -- Disable WASD/Space
+		humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+		
+		-- Set a permanent, uncontrollable tumble
+		angularVel.AngularVelocity = Vector3.new(
+			(math.random() - 0.5) * 3, 
+			(math.random() - 0.5) * 2, 
+			(math.random() - 0.5) * 3
+		)
+		
+		forceWalkAnimation(true)
+	else
+		Workspace.Gravity = 196.2 
+		angularVel.Enabled = false
+		humanoid.PlatformStand = false
+		humanoid.AutoRotate = true
+		setMovementControl(true) -- Re-enable WASD/Space
+		humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+		forceWalkAnimation(false)
+		
+		-- Stop rotation instantly on exit
+		rootPart.AssemblyAngularVelocity = Vector3.zero
+	end
+end
+
+-- Toggle via E Key
+ContextActionService:BindAction("ToggleSpace", function(_, state)
+	if state == Enum.UserInputState.Begin then toggleSpaceMode() end
+end, false, TOGGLE_KEY)
+
+RunService.Heartbeat:Connect(function()
+	if isEnabled and rootPart then
+		-- Maintain the state to prevent Roblox from letting player walk
+		humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+		humanoid.PlatformStand = true
+		
+		-- Maintain momentum
+		rootPart.AssemblyLinearVelocity *= DRIFT_FRICTION
+	end
+end)
+
+-- Respawn support
+player.CharacterAdded:Connect(function(newChar)
+	character = newChar
+	humanoid = character:WaitForChild("Humanoid")
+	rootPart = character:WaitForChild("HumanoidRootPart")
+	setupPhysics(character)
+	if isEnabled then 
+		task.wait(0.2) 
+		isEnabled = false
+		toggleSpaceMode() 
+	end
+end)
